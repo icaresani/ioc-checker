@@ -4,6 +4,9 @@ import re
 
 import requests
 from dotenv import load_dotenv
+from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
 
 load_dotenv()
 
@@ -22,6 +25,20 @@ VT_ENDPOINTS = {
     "sha1": "files",
     "sha256": "files",
 }
+
+ABUSE_MALICIOUS_SCORE = 75
+ABUSE_SUSPICIOUS_SCORE = 25
+VT_MALICIOUS_ENGINES = 5
+VT_SUSPICIOUS_ENGINES = 1
+
+VERDICT_COLORS = {
+    "MALICIOUS": "bold red",
+    "SUSPICIOUS": "yellow",
+    "NO KNOWN REPORTS": "green",
+    "NO DATA": "dim",
+}
+
+console = Console(highlight=False)
 
 
 def detect_ioc_type(ioc):
@@ -48,15 +65,6 @@ def check_abuseipdb(ip):
     return response.json()["data"]
 
 
-def show_abuseipdb(data):
-    print("AbuseIPDB:")
-    print(f"  Abuse score:   {data['abuseConfidenceScore']}/100")
-    print(f"  Total reports: {data['totalReports']}")
-    print(f"  Country:       {data['countryCode']}")
-    print(f"  ISP:           {data['isp']}")
-    print(f"  Usage type:    {data['usageType']}")
-
-
 def check_virustotal(ioc, ioc_type):
     url = f"{VT_URL}/{VT_ENDPOINTS[ioc_type]}/{ioc}"
     headers = {"x-apikey": VT_API_KEY}
@@ -67,44 +75,109 @@ def check_virustotal(ioc, ioc_type):
     return response.json()["data"]["attributes"]["last_analysis_stats"]
 
 
+def show_abuseipdb(data):
+    console.print("[bold]AbuseIPDB[/bold]")
+    console.print(f"  Abuse score:   {data['abuseConfidenceScore']}/100")
+    console.print(f"  Total reports: {data['totalReports']}")
+    console.print(f"  Country:       {data['countryCode']}")
+    console.print(f"  ISP:           {escape(str(data['isp']))}")
+    console.print(f"  Usage type:    {escape(str(data['usageType']))}")
+
+
 def show_virustotal(stats):
-    print("VirusTotal:")
+    console.print("[bold]VirusTotal[/bold]")
     if stats is None:
-        print("  Not found in VirusTotal (no known analysis)")
+        console.print("  Not found in VirusTotal (no known analysis)")
         return
     total = sum(stats.values())
-    print(f"  Malicious:  {stats['malicious']}/{total} engines")
-    print(f"  Suspicious: {stats['suspicious']}/{total} engines")
-    print(f"  Harmless:   {stats['harmless']}/{total} engines")
+    console.print(f"  Malicious:  {stats['malicious']}/{total} engines")
+    console.print(f"  Suspicious: {stats['suspicious']}/{total} engines")
+    console.print(f"  Harmless:   {stats['harmless']}/{total} engines")
+    console.print(f"  Undetected: {stats['undetected']}/{total} engines")
+
+
+def get_verdict(abuse_data, vt_stats):
+    reasons = []
+    verdict = "NO KNOWN REPORTS"
+
+    if abuse_data is None and vt_stats is None:
+        return "NO DATA", ["No source returned information about this IOC"]
+
+    if abuse_data is not None:
+        score = abuse_data["abuseConfidenceScore"]
+        if score >= ABUSE_MALICIOUS_SCORE:
+            verdict = "MALICIOUS"
+            reasons.append(f"AbuseIPDB score {score}/100")
+        elif score >= ABUSE_SUSPICIOUS_SCORE:
+            reasons.append(f"AbuseIPDB score {score}/100")
+            if verdict != "MALICIOUS":
+                verdict = "SUSPICIOUS"
+
+    if vt_stats is not None:
+        malicious = vt_stats["malicious"]
+        suspicious = vt_stats["suspicious"]
+        if malicious >= VT_MALICIOUS_ENGINES:
+            verdict = "MALICIOUS"
+            reasons.append(f"{malicious} VirusTotal engines flagged it as malicious")
+        elif malicious >= VT_SUSPICIOUS_ENGINES or suspicious > 0:
+            reasons.append(
+                f"{malicious} malicious and {suspicious} suspicious VirusTotal engines"
+            )
+            if verdict != "MALICIOUS":
+                verdict = "SUSPICIOUS"
+
+    if not reasons:
+        reasons.append("No detections in the consulted sources")
+
+    return verdict, reasons
+
+
+def show_verdict(verdict, reasons):
+    color = VERDICT_COLORS[verdict]
+    text = "\n".join(f"- {reason}" for reason in reasons)
+    console.print(
+        Panel(text, title=f"[{color}]{verdict}[/{color}]", border_style=color.split()[-1])
+    )
+
+
+def analyze(ioc):
+    ioc_type = detect_ioc_type(ioc)
+    if ioc_type is None:
+        console.print("[red]Unknown IOC type[/red]")
+        return
+
+    console.print(f"Detected type: [cyan]{ioc_type}[/cyan]")
+
+    if ioc_type == "ip" and not ipaddress.ip_address(ioc).is_global:
+        console.print("Private or reserved IP: not checked against public services")
+        return
+
+    abuse_data = None
+    vt_stats = None
+
+    if ioc_type == "ip":
+        try:
+            abuse_data = check_abuseipdb(ioc)
+            show_abuseipdb(abuse_data)
+        except requests.HTTPError as error:
+            console.print(f"[red]AbuseIPDB error: HTTP {error.response.status_code}[/red]")
+        except requests.RequestException:
+            console.print("[red]Could not connect to AbuseIPDB.[/red]")
+
+    try:
+        vt_stats = check_virustotal(ioc, ioc_type)
+        show_virustotal(vt_stats)
+    except requests.HTTPError as error:
+        console.print(f"[red]VirusTotal error: HTTP {error.response.status_code}[/red]")
+    except requests.RequestException:
+        console.print("[red]Could not connect to VirusTotal.[/red]")
+
+    verdict, reasons = get_verdict(abuse_data, vt_stats)
+    show_verdict(verdict, reasons)
 
 
 while True:
     ioc = input("\nEnter an IP, domain or hash (or 'exit'): ").strip()
     if ioc.lower() == "exit":
         break
-
-    ioc_type = detect_ioc_type(ioc)
-    if ioc_type is None:
-        print("Unknown IOC type")
-        continue
-
-    print(f"Detected type: {ioc_type}")
-
-    if ioc_type == "ip" and not ipaddress.ip_address(ioc).is_global:
-        print("Private or reserved IP: not checked against public services")
-        continue
-
-    if ioc_type == "ip":
-        try:
-            show_abuseipdb(check_abuseipdb(ioc))
-        except requests.HTTPError as error:
-            print(f"AbuseIPDB error: HTTP {error.response.status_code}")
-        except requests.RequestException:
-            print("Could not connect to AbuseIPDB. Check your internet connection.")
-
-    try:
-        show_virustotal(check_virustotal(ioc, ioc_type))
-    except requests.HTTPError as error:
-        print(f"VirusTotal error: HTTP {error.response.status_code}")
-    except requests.RequestException:
-        print("Could not connect to VirusTotal. Check your internet connection.")
+    analyze(ioc)
