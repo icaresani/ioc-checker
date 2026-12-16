@@ -1,0 +1,6 @@
+# IOCs to check, one per line
+8.8.8.8
+example.com
+44d88612fea8a8f36de82e1278abb02f
+192.168.1.1
+203.0.113.45

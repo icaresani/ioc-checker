@@ -1,6 +1,8 @@
+import argparse
 import ipaddress
 import os
 import re
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -30,6 +32,7 @@ ABUSE_MALICIOUS_SCORE = 75
 ABUSE_SUSPICIOUS_SCORE = 25
 VT_MALICIOUS_ENGINES = 5
 VT_SUSPICIOUS_ENGINES = 1
+VT_DELAY_SECONDS = 15
 
 VERDICT_COLORS = {
     "MALICIOUS": "bold red",
@@ -176,8 +179,45 @@ def analyze(ioc):
     show_verdict(verdict, reasons)
 
 
-while True:
-    ioc = input("\nEnter an IP, domain or hash (or 'exit'): ").strip()
-    if ioc.lower() == "exit":
-        break
-    analyze(ioc)
+def read_iocs(path):
+    iocs = []
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                iocs.append(line)
+    return iocs
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Check the reputation of IPs, domains and file hashes."
+    )
+    parser.add_argument("--file", help="text file with one IOC per line")
+    return parser.parse_args()
+
+
+def run_interactive():
+    while True:
+        ioc = input("\nEnter an IP, domain or hash (or 'exit'): ").strip()
+        if ioc.lower() == "exit":
+            break
+        analyze(ioc)
+
+
+def run_file(path):
+    iocs = read_iocs(path)
+    console.print(f"Loaded {len(iocs)} IOCs from {escape(path)}")
+    for number, ioc in enumerate(iocs, start=1):
+        if number > 1:
+            console.print(f"[dim]Waiting {VT_DELAY_SECONDS}s (VirusTotal rate limit)...[/dim]")
+            time.sleep(VT_DELAY_SECONDS)
+        console.rule(f"{number}/{len(iocs)}: {escape(ioc)}")
+        analyze(ioc)
+
+
+args = parse_args()
+if args.file:
+    run_file(args.file)
+else:
+    run_interactive()
